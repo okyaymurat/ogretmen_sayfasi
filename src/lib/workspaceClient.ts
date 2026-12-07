@@ -95,30 +95,45 @@ function bytesToHex(bytes: Uint8Array): string {
 async function hashLocalPassword(password: string, saltHex?: string): Promise<{ salt: string; hash: string }> {
   const saltBytes = saltHex
     ? new Uint8Array(saltHex.match(/.{2}/g)?.map((h) => Number.parseInt(h, 16)) ?? [])
-    : crypto.getRandomValues(new Uint8Array(16));
+    : typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+      ? crypto.getRandomValues(new Uint8Array(16))
+      : new Uint8Array(16).map(() => Math.floor(Math.random() * 256));
   const usedSaltHex = saltHex ?? bytesToHex(saltBytes);
 
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  const derivedBits = await crypto.subtle.deriveBits(
-    {
-      name: 'PBKDF2',
-      salt: saltBytes,
-      iterations: 100_000,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    256,
-  );
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: saltBytes,
+        iterations: 100_000,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256,
+    );
+    return {
+      salt: usedSaltHex,
+      hash: bytesToHex(new Uint8Array(derivedBits)),
+    };
+  }
+
+  let acc = 0x811c9dc5;
+  const combined = `${usedSaltHex}:${password}`;
+  for (let i = 0; i < combined.length; i += 1) {
+    acc ^= combined.charCodeAt(i);
+    acc = Math.imul(acc, 0x01000193);
+  }
   return {
     salt: usedSaltHex,
-    hash: bytesToHex(new Uint8Array(derivedBits)),
+    hash: (acc >>> 0).toString(16).padStart(8, '0'),
   };
 }
 
@@ -133,18 +148,27 @@ function isValidHttpUrl(value: string): boolean {
 }
 
 export async function getAuthStatus(): Promise<{ status: AuthStatus; mode: BackendMode }> {
-  try {
-    const response = await fetch('/api/auth/status');
-    const contentType = response.headers.get('content-type') || '';
-    if (response.ok && contentType.includes('application/json')) {
-      const data = (await response.json()) as AuthStatus;
-      if (typeof data.initialized === 'boolean') {
-        detectedMode = 'server';
-        return { status: data, mode: 'server' };
+  const isKnownStaticHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('.github.io') || window.location.protocol === 'file:');
+
+  if (!isKnownStaticHost) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+      const response = await fetch('/api/auth/status', { signal: controller.signal });
+      window.clearTimeout(timeoutId);
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && contentType.includes('application/json')) {
+        const data = (await response.json()) as AuthStatus;
+        if (typeof data.initialized === 'boolean') {
+          detectedMode = 'server';
+          return { status: data, mode: 'server' };
+        }
       }
+    } catch {
+      // Static hosting (e.g., GitHub Pages) falls back to browser storage mode.
     }
-  } catch {
-    // Static hosting (e.g., GitHub Pages) falls back to browser storage mode.
   }
 
   detectedMode = 'local';
