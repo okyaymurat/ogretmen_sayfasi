@@ -1,0 +1,6 @@
+{
+  "name": "Öğretmen Çalışma Alanı",
+  "description": "Öğrenci takip, görsel arşivi, saat ve takvim ile not yönetimini tek yerde toplayan öğretmen paneli.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
