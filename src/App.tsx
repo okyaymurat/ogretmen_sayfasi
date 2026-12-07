@@ -6,6 +6,17 @@ import { GamesPanel } from './components/GamesPanel';
 import { LoginScreen } from './components/LoginScreen';
 import { NotesPanel } from './components/NotesPanel';
 import { StudentTrackingPanel } from './components/StudentTrackingPanel';
+import {
+  addArchiveItem,
+  addNote,
+  deleteArchiveItem,
+  deleteNote,
+  getAuthStatus,
+  loadWorkspace,
+  saveLinks,
+  saveStudents,
+  updateNote,
+} from './lib/workspaceClient';
 import type { AuthStatus, NoteItem, StudentsData, WorkspaceData } from './types/workspace';
 
 type ActiveSection = 'overview' | 'tracking' | 'games' | 'archive' | 'notes';
@@ -31,14 +42,10 @@ export default function App() {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const response = await fetch('/api/auth/status');
-      if (!response.ok) {
-        throw new Error('Sunucu durumu alınamadı.');
-      }
-      const data = (await response.json()) as AuthStatus;
-      setAuthStatus(data);
+      const { status } = await getAuthStatus();
+      setAuthStatus(status);
     } catch {
-      setErrorMessage('Sunucuya erişilemedi. Lütfen sayfayı yenileyin.');
+      setErrorMessage('Başlatma durumu alınamadı. Lütfen sayfayı yenileyin.');
     } finally {
       setLoading(false);
     }
@@ -48,22 +55,15 @@ export default function App() {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const response = await fetch('/api/workspace', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (response.status === 401) {
+      const data = await loadWorkspace(token);
+      setWorkspace(data);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 401) {
         setAuthToken(null);
         setWorkspace(null);
         return;
       }
-      if (!response.ok) {
-        throw new Error('Çalışma alanı verileri yüklenemedi.');
-      }
-      const data = (await response.json()) as WorkspaceData;
-      setWorkspace(data);
-    } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Veriler yüklenemedi.');
     } finally {
       setLoading(false);
@@ -81,7 +81,9 @@ export default function App() {
   }, [authToken, fetchWorkspace]);
 
   function handleAuthenticated(token: string, username: string) {
-    setAuthStatus((prev) => (prev ? { ...prev, initialized: true } : { initialized: true, envConfigured: false }));
+    setAuthStatus((prev) =>
+      prev ? { ...prev, initialized: true } : { initialized: true, envConfigured: false },
+    );
     setAuthToken(token);
     setWorkspace((prev) => (prev ? { ...prev, username } : null));
   }
@@ -92,75 +94,61 @@ export default function App() {
     void fetchAuthStatus();
   }
 
-  async function authedRequest<T>(url: string, options: RequestInit): Promise<T> {
+  async function handleUnauthorizedOrRun<T>(fn: (token: string) => Promise<T>): Promise<T> {
     if (!authToken) {
       throw new Error('Oturum bulunamadı.');
     }
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-        ...(options.headers ?? {}),
-      },
-    });
-    if (response.status === 401) {
-      setAuthToken(null);
-      setWorkspace(null);
-      throw new Error('Oturum süresi doldu.');
+    try {
+      return await fn(authToken);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 401) {
+        setAuthToken(null);
+        setWorkspace(null);
+      }
+      throw err;
     }
-    const payload = (await response.json()) as T & { error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || 'İşlem başarısız oldu.');
-    }
-    return payload;
   }
 
   async function handleSaveStudents(nextStudents: StudentsData) {
-    const data = await authedRequest<{ students: StudentsData }>('/api/workspace/students', {
-      method: 'PUT',
-      body: JSON.stringify(nextStudents),
-    });
-    setWorkspace((prev) => (prev ? { ...prev, students: data.students } : prev));
+    const updated = await handleUnauthorizedOrRun((token) => saveStudents(token, nextStudents));
+    setWorkspace((prev) => (prev ? { ...prev, students: updated } : prev));
   }
 
   async function handleSaveTrackingUrl(nextUrl: string) {
     if (!workspace) return;
-    const data = await authedRequest<{ links: WorkspaceData['links'] }>('/api/workspace/links', {
-      method: 'PUT',
-      body: JSON.stringify({
+    const links = await handleUnauthorizedOrRun((token) =>
+      saveLinks(token, {
         trackingUrl: nextUrl,
         archiveUrl: workspace.links.archiveUrl,
         gamesUrl: workspace.links.gamesUrl,
       }),
-    });
-    setWorkspace((prev) => (prev ? { ...prev, links: data.links } : prev));
+    );
+    setWorkspace((prev) => (prev ? { ...prev, links } : prev));
   }
 
   async function handleSaveArchiveUrl(nextUrl: string) {
     if (!workspace) return;
-    const data = await authedRequest<{ links: WorkspaceData['links'] }>('/api/workspace/links', {
-      method: 'PUT',
-      body: JSON.stringify({
+    const links = await handleUnauthorizedOrRun((token) =>
+      saveLinks(token, {
         trackingUrl: workspace.links.trackingUrl,
         archiveUrl: nextUrl,
         gamesUrl: workspace.links.gamesUrl,
       }),
-    });
-    setWorkspace((prev) => (prev ? { ...prev, links: data.links } : prev));
+    );
+    setWorkspace((prev) => (prev ? { ...prev, links } : prev));
   }
 
   async function handleSaveGamesUrl(nextUrl: string) {
     if (!workspace) return;
-    const data = await authedRequest<{ links: WorkspaceData['links'] }>('/api/workspace/links', {
-      method: 'PUT',
-      body: JSON.stringify({
+    const links = await handleUnauthorizedOrRun((token) =>
+      saveLinks(token, {
         trackingUrl: workspace.links.trackingUrl,
         archiveUrl: workspace.links.archiveUrl,
         gamesUrl: nextUrl,
       }),
-    });
-    setWorkspace((prev) => (prev ? { ...prev, links: data.links } : prev));
+    );
+    setWorkspace((prev) => (prev ? { ...prev, links } : prev));
   }
 
   async function handleAddArchiveItem(payload: {
@@ -168,22 +156,12 @@ export default function App() {
     category: string;
     imageDataUrl: string;
   }) {
-    const data = await authedRequest<{ item: WorkspaceData['archive'][number] }>(
-      '/api/workspace/archive',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    );
-    setWorkspace((prev) =>
-      prev ? { ...prev, archive: [data.item, ...prev.archive] } : prev,
-    );
+    const item = await handleUnauthorizedOrRun((token) => addArchiveItem(token, payload));
+    setWorkspace((prev) => (prev ? { ...prev, archive: [item, ...prev.archive] } : prev));
   }
 
   async function handleDeleteArchiveItem(id: string) {
-    await authedRequest<{ deletedId: string }>(`/api/workspace/archive/${id}`, {
-      method: 'DELETE',
-    });
+    await handleUnauthorizedOrRun((token) => deleteArchiveItem(token, id));
     setWorkspace((prev) =>
       prev ? { ...prev, archive: prev.archive.filter((item) => item.id !== id) } : prev,
     );
@@ -196,35 +174,27 @@ export default function App() {
     category: string;
     pinned: boolean;
   }) {
-    const data = await authedRequest<{ note: NoteItem }>('/api/workspace/notes', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    setWorkspace((prev) => (prev ? { ...prev, notes: [data.note, ...prev.notes] } : prev));
+    const note = await handleUnauthorizedOrRun((token) => addNote(token, payload));
+    setWorkspace((prev) => (prev ? { ...prev, notes: [note, ...prev.notes] } : prev));
   }
 
   async function handleUpdateNote(
     id: string,
     payload: Partial<Pick<NoteItem, 'title' | 'content' | 'date' | 'category' | 'pinned'>>,
   ) {
-    const data = await authedRequest<{ note: NoteItem }>(`/api/workspace/notes/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
+    const note = await handleUnauthorizedOrRun((token) => updateNote(token, id, payload));
     setWorkspace((prev) =>
       prev
         ? {
             ...prev,
-            notes: prev.notes.map((n) => (n.id === id ? data.note : n)),
+            notes: prev.notes.map((n) => (n.id === id ? note : n)),
           }
         : prev,
     );
   }
 
   async function handleDeleteNote(id: string) {
-    await authedRequest<{ deletedId: string }>(`/api/workspace/notes/${id}`, {
-      method: 'DELETE',
-    });
+    await handleUnauthorizedOrRun((token) => deleteNote(token, id));
     setWorkspace((prev) =>
       prev ? { ...prev, notes: prev.notes.filter((n) => n.id !== id) } : prev,
     );

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { BookOpen, Eye, EyeOff, Lock, User } from 'lucide-react';
+import { authenticateTeacher } from '../lib/workspaceClient';
 import type { AuthStatus } from '../types/workspace';
 
 interface LoginScreenProps {
@@ -28,27 +29,10 @@ export function LoginScreen({ authStatus, onAuthenticated }: LoginScreenProps) {
 
     setSubmitting(true);
     try {
-      const endpoint = isSetupMode ? '/api/auth/setup' : '/api/auth/login';
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: trimmedUser, password }),
-      });
-
-      const payload = (await response.json()) as {
-        token?: string;
-        username?: string;
-        error?: string;
-      };
-
-      if (!response.ok || !payload.token || !payload.username) {
-        setErrorMessage(payload.error || 'Giriş işlemi tamamlanamadı.');
-        return;
-      }
-
-      onAuthenticated(payload.token, payload.username);
-    } catch {
-      setErrorMessage('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.');
+      const result = await authenticateTeacher(isSetupMode, trimmedUser, password);
+      onAuthenticated(result.token, result.username);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Giriş işlemi tamamlanamadı.');
     } finally {
       setSubmitting(false);
     }
